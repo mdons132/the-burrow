@@ -503,7 +503,7 @@ describe("The Calendar — the Keeper's desk", () => {
     expect(html).toContain('>disconnected</span>');
     expect(html).toContain('8:56 AM · 4 min ago');
     expect(lastSyncedWord(FAMILY, NOW, 'America/Chicago')).toBe('8:56 AM · 4 min ago');
-    expect(html).toContain('Nothing here writes back to Google.');
+    expect(html).toContain('This page never changes these calendars.');
   });
 
   test('the three actions are offered only where they mean something', () => {

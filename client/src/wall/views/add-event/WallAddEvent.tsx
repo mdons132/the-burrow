@@ -340,7 +340,7 @@ export function WallAddResult({ phase, draft, undoLeft, onDone, onAgain, onUndo,
   return (
     <section className="wall-add wall-add-result" data-outcome={kind} aria-live="polite">
       <div className="wall-add-sheet">
-        <small>{kind === 'good' ? 'On the family calendar' : kind === 'unsure' ? 'Checking with Google' : 'Nothing changed on the calendar'}</small>
+        <small>{kind === 'good' ? 'On the family calendar' : kind === 'unsure' ? 'Checking the calendar' : 'Nothing changed on the calendar'}</small>
         <h2>{HEADLINES[answer.state]}</h2>
         <p className="wall-add-words">{answer.words}</p>
         {answer.state !== 'removed' && answer.state !== 'gone' ? (

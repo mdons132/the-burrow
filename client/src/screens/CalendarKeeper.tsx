@@ -21,7 +21,7 @@ import { agoLabel, clockLabel } from './Calendar.tsx';
  * live in an env drop-in on the VM and are never sent to the browser.
  */
 
-/** The env drop-in that holds the Google credentials. Named, never read. */
+/** The env drop-in that holds the calendar credentials. Named, never read. */
 export const CALENDAR_DROP_IN = 'burrow.service.d/calendar.conf';
 
 const ROWS: CalendarFeedId[] = ['family', 'work'];
@@ -153,7 +153,7 @@ export function CalendarKeeperView({
         {notice ? <p className="cal-keeper-notice" role="status">{notice}</p> : null}
         {empty ? (
           <p className="cal-keeper-empty" data-cal-state="unconfigured">
-            Neither feed is connected yet. The Google credentials live in the env
+            Neither feed is connected yet. The calendar sign-in lives in the env
             drop-in <code>{CALENDAR_DROP_IN}</code> on the Burrow&apos;s own box;
             until they are in place there is nothing here to sync, and nothing is
             wrong.
@@ -173,7 +173,7 @@ export function CalendarKeeperView({
           ))}
         </ul>
         <p className="cal-keeper-foot">
-          The Burrow only ever reads these calendars. Nothing here writes back to Google.
+          This page never changes these calendars. Events are added at the kitchen wall.
         </p>
       </div>
     </main>
@@ -196,7 +196,7 @@ export function CalendarKeeperUnavailable({
         {loaded ? (
           <>
             <p className="cal-keeper-empty" data-cal-state="unconfigured">
-              The Calendar isn&apos;t connected yet. Its Google credentials live in the
+              The Calendar isn&apos;t connected yet. Its sign-in lives in the
               env drop-in <code>{CALENDAR_DROP_IN}</code> on the Burrow&apos;s own box;
               until they are in place there is nothing here to sync.
             </p>

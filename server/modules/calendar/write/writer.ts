@@ -21,12 +21,19 @@
  *
  * The access token lives in memory only, keyed by the credential, and is never
  * persisted or logged.
+ *
+ * When the family feed is Apple's (`apple/config.ts`), the same exported calls
+ * go to `write/apple.ts` instead and nothing here speaks to Google. The states,
+ * refusals and lost answers are the same ones, so no caller knows the difference.
  */
 
 import type { DB } from '../../../db.ts';
 import { sha256 } from '../../../lib/ids.ts';
 import { resolvedWorkId, wallConfig } from '../feeds.ts';
+import { appleChosen, appleConfig, missingAppleSettings, type AppleConfig } from '../apple/config.ts';
+import { AppleError } from '../apple/caldav.ts';
 import { CALENDAR_API, TOKEN_URL, WRITE_SCOPES, googleFetch } from '../google.ts';
+import { deleteApple, getApple, insertApple, patchApple, proveApple } from './apple.ts';
 import { isWallId, wallSourceUrl } from './ids.ts';
 
 /** The one permission the wall's key may hold: "View and edit events on all your calendars". */
@@ -98,6 +105,47 @@ export function wallDestination(db: DB): Destination {
   return { events, proof: `${events}?maxResults=1&fields=accessRole` };
 }
 
+/** The Apple settings, whole; null when the family feed is Google's. Half-set settings are a refusal in words. */
+function appleOrNull(): AppleConfig | null {
+  if (!appleChosen()) return null;
+  const apple = appleConfig();
+  if (!apple) throw new WallRefusal('not_set_up', `Apple Calendar still needs ${missingAppleSettings().join(' and ')}`, true);
+  return apple;
+}
+
+/** Refuse unless there is somewhere the wall may write, whichever service holds the family calendar. */
+function assertDestination(db: DB): void {
+  if (!appleOrNull()) wallDestination(db);
+}
+
+/** An Apple call with its failures in the writer's own two kinds: a definite no, or an answer that never came. */
+async function viaApple<T>(work: Promise<T>): Promise<T> {
+  try {
+    return await work;
+  } catch (error) {
+    if (!(error instanceof AppleError)) throw error;
+    if (error.kind === 'retry') throw new LostAnswer(error.message);
+    throw new WallRefusal('refused', error.message);
+  }
+}
+
+/** Apple's access proof: signed in, the calendar found, and its owner lets this account write to it. */
+async function refreshApple(config: AppleConfig, h: Held): Promise<string> {
+  h.token = null;
+  try {
+    const { writable } = await viaApple(proveApple(config, timeoutMs));
+    if (!writable) throw new WallRefusal('refused', 'that Apple calendar is view only for this Apple Account; choose another, or ask its owner to allow editing');
+    h.token = 'apple';
+    h.expiresAt = Date.now() + 60 * 60 * 1000;
+    h.status = { state: 'ready', reason: null, role: 'writer' };
+    return h.token;
+  } catch (error) {
+    const refusal = error instanceof LostAnswer ? new WallRefusal('busy', 'Apple did not answer; try again in a minute') : error;
+    if (refusal instanceof WallRefusal && held === h) h.status = { state: refusal.state, reason: refusal.message, role: null };
+    throw refusal;
+  }
+}
+
 function allowed(dest: Destination, method: string, url: string): boolean {
   if (method === 'POST') return url === TOKEN_URL || url === dest.events;
   if (method === 'GET' && url === dest.proof) return true;
@@ -152,11 +200,20 @@ async function send(
 type Held = { key: string; token: string | null; expiresAt: number; status: WriterStatus; refreshing: Promise<string> | null };
 let held: Held | null = null;
 
-/** The credential's own slot: a new key, client or family calendar starts unchecked. */
-function slot(): Held | null {
+function credentialKey(): string | null {
+  if (appleChosen()) {
+    const apple = appleConfig();
+    return apple && sha256(['apple', apple.server, apple.appleId, apple.password, apple.calendar].join('\n'));
+  }
   const config = wallConfig();
   if (!config.refreshToken || !config.client) return null;
-  const key = sha256([config.refreshToken, config.client.clientId, config.familyCalendarId ?? ''].join('\n'));
+  return sha256([config.refreshToken, config.client.clientId, config.familyCalendarId ?? ''].join('\n'));
+}
+
+/** The credential's own slot: a new key, client or family calendar starts unchecked. */
+function slot(): Held | null {
+  const key = credentialKey();
+  if (!key) return null;
   if (held?.key !== key) held = { key, token: null, expiresAt: 0, status: { state: 'unchecked', reason: null, role: null }, refreshing: null };
   return held;
 }
@@ -164,7 +221,7 @@ function slot(): Held | null {
 /** What the writer can do now, read without any request. */
 export function writerStatus(db: DB): WriterStatus {
   try {
-    wallDestination(db);
+    assertDestination(db);
   } catch (error) {
     if (error instanceof WallRefusal) return { state: error.state, reason: error.message, role: null };
     throw error;
@@ -239,20 +296,23 @@ async function refresh(db: DB, h: Held): Promise<string> {
  * refused until a parent's check (`force`) or a new key.
  */
 export async function wallToken(db: DB, force = false): Promise<string> {
-  wallDestination(db);
+  assertDestination(db);
   const h = slot()!;
   if (!force && !h.refreshing) {
     if (h.status.state === 'refused') throw new WallRefusal('refused', h.status.reason ?? "the wall's key was refused");
     if (h.token && Date.now() < h.expiresAt) return h.token;
   }
-  h.refreshing ??= refresh(db, h).finally(() => {
+  const apple = appleOrNull();
+  h.refreshing ??= (apple ? refreshApple(apple, h) : refresh(db, h)).finally(() => {
     h.refreshing = null;
   });
   return h.refreshing;
 }
 
 /** events.insert into the family calendar: the body is `{id, summary, start, end, source}` and nothing else. */
-export function insertWallEvent(db: DB, token: string, body: Record<string, unknown>, gate: () => void): Promise<Reply> {
+export async function insertWallEvent(db: DB, token: string, body: Record<string, unknown>, gate: () => void): Promise<Reply> {
+  const apple = appleOrNull();
+  if (apple) return viaApple(insertApple(apple, body, timeoutMs, gate));
   return send(db, 'POST', wallDestination(db).events, {
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
     body: JSON.stringify(body),
@@ -264,7 +324,9 @@ export function insertWallEvent(db: DB, token: string, body: Record<string, unkn
  * events.patch of one wall event: `summary`, `start` and `end` only, sent with
  * `If-Match` so a change made on a phone since the wall's read answers 412.
  */
-export function patchWallEvent(db: DB, token: string, id: string, body: Record<string, unknown>, etag: string, gate: () => void): Promise<Reply> {
+export async function patchWallEvent(db: DB, token: string, id: string, body: Record<string, unknown>, etag: string, gate: () => void): Promise<Reply> {
+  const apple = appleOrNull();
+  if (apple) return viaApple(patchApple(apple, id, body, etag, timeoutMs, gate));
   return send(db, 'PATCH', `${wallDestination(db).events}/${id}`, {
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'if-match': etag },
     body: JSON.stringify(body),
@@ -272,13 +334,17 @@ export function patchWallEvent(db: DB, token: string, id: string, body: Record<s
 }
 
 /** events.delete of one wall event, with `If-Match` (Google's versioning guide: 412 when it changed). */
-export function deleteWallEvent(db: DB, token: string, id: string, etag: string, gate: () => void): Promise<Reply> {
+export async function deleteWallEvent(db: DB, token: string, id: string, etag: string, gate: () => void): Promise<Reply> {
+  const apple = appleOrNull();
+  if (apple) return viaApple(deleteApple(apple, id, etag, timeoutMs, gate));
   return send(db, 'DELETE', `${wallDestination(db).events}/${id}`, {
     headers: { authorization: `Bearer ${token}`, 'if-match': etag },
   }, gate);
 }
 
-export function getWallEvent(db: DB, token: string, id: string): Promise<Reply> {
+export async function getWallEvent(db: DB, token: string, id: string): Promise<Reply> {
+  const apple = appleOrNull();
+  if (apple) return viaApple(getApple(apple, id, timeoutMs));
   return send(db, 'GET', `${wallDestination(db).events}/${id}`, { headers: { authorization: `Bearer ${token}` } });
 }
 

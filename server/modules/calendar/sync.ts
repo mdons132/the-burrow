@@ -29,7 +29,10 @@ import {
   GoogleError,
   listEvents,
   type GoogleEvent,
+  type OAuthClient,
 } from './google.ts';
+import { getAppleEvent, listAppleEvents } from './apple/caldav.ts';
+import { appleChosen, missingAppleSettings, type AppleConfig } from './apple/config.ts';
 import { dayOf, shiftDay, startOfDay, tz } from './time.ts';
 import { FEED_IDS, type CalendarFeedId } from './types.ts';
 import { keepWindow, missingTracked, type Fetched, type KeepInput } from './write/keep.ts';
@@ -278,9 +281,33 @@ export function syncFeed(db: DB, feed: CalendarFeedId, at: number): Promise<Sync
   return job;
 }
 
+/** One family or work calendar, open for reading: the same three questions whichever service answers. */
+type Source = {
+  email: () => Promise<string | null>;
+  list: (window: SyncWindow) => Promise<GoogleEvent[]>;
+  get: (id: string) => Promise<{ status: number; event: GoogleEvent | null }>;
+};
+
+async function openGoogle(client: OAuthClient, refreshToken: string, calendarId: string): Promise<Source> {
+  const { token } = await accessToken(client, refreshToken);
+  return {
+    email: () => accountEmail(token),
+    list: (window) => listEvents(token, calendarId, window),
+    get: (id) => getEvent(token, calendarId, id),
+  };
+}
+
+function openApple(config: AppleConfig): Source {
+  return {
+    email: async () => config.appleId,
+    list: (window) => listAppleEvents(config, window),
+    get: (id) => getAppleEvent(config, id),
+  };
+}
+
 async function runSync(db: DB, feed: CalendarFeedId, at: number): Promise<SyncOutcome> {
   const config = feedConfig(feed);
-  if (!config.configured || !config.refreshToken || !config.calendarId) {
+  if (!config.configured) {
     return { feed, result: 'dormant' };
   }
 
@@ -291,23 +318,25 @@ async function runSync(db: DB, feed: CalendarFeedId, at: number): Promise<SyncOu
   // configuration mistake rather than nothing-configured, so it is named on the
   // Keeper's desk rather than passed off as `dormant` — and Google is never
   // reached for, because there is nothing to reach with.
-  if (!config.client) {
+  if (!config.apple && !config.client) {
     const message = missingClientMessage(feed);
     markDisconnected(db, feed, message, at);
     return { feed, result: 'disconnected', error: message };
   }
 
   try {
-    const grant = await accessToken(config.client, config.refreshToken);
+    const source = config.apple
+      ? openApple(config.apple)
+      : await openGoogle(config.client!, config.refreshToken!, config.calendarId!);
     // The moment the sync begins reading: a wall write answered after it wins (`write/keep.ts`).
     const startedAt = Date.now();
-    const email = await accountEmail(grant.token);
+    const email = await source.email();
     const window = syncWindow(at);
-    const items = await listEvents(grant.token, config.calendarId, window);
+    const items = await source.list(window);
     const listed = items.map((event) => ({ event, row: toRow(feed, event) }));
     const rows = listed.map(({ row }) => row).filter((item): item is EventRow => item !== null);
     const keep = feed === 'family'
-      ? { listed, startedAt, window, fetched: await fetchMissing(db, grant.token, config.calendarId, items, window) }
+      ? { listed, startedAt, window, fetched: await fetchMissing(db, source, items, window) }
       : undefined;
 
     // The Keeper may have paused this feed while the request was in the air, in
@@ -338,11 +367,11 @@ async function runSync(db: DB, feed: CalendarFeedId, at: number): Promise<SyncOu
  * family READ key (at most ten a tick). What a get says is read by the
  * reconcile rule; a failed get keeps the row there is.
  */
-async function fetchMissing(db: DB, token: string, calendarId: string, items: GoogleEvent[], window: SyncWindow): Promise<Map<string, Fetched>> {
+async function fetchMissing(db: DB, source: Source, items: GoogleEvent[], window: SyncWindow): Promise<Map<string, Fetched>> {
   const fetched = new Map<string, Fetched>();
   for (const id of missingTracked(db, items, window)) {
     try {
-      const { status, event } = await getEvent(token, calendarId, id);
+      const { status, event } = await source.get(id);
       // A wall event made repeating on a phone is listed as its instances; the master by id is no row (review finding 5).
       if (event && Array.isArray((event as { recurrence?: unknown }).recurrence)) {
         fetched.set(id, { kind: 'missing' });
@@ -424,6 +453,7 @@ function logOutcome(outcome: SyncOutcome): void {
  */
 export function dormantReason(): string | null {
   if (liveFeeds().length > 0) return null;
+  if (appleChosen()) return `Apple Calendar still needs ${missingAppleSettings().join(' and ')}`;
   return anyConfigured()
     ? 'no configured feed has an OAuth client — set BURROW_CAL_CLIENT_ID and ' +
       'BURROW_CAL_CLIENT_SECRET, or a per-feed pair like BURROW_CAL_WORK_CLIENT_ID ' +
