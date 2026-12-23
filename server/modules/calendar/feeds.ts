@@ -15,6 +15,7 @@
 import type { DB } from '../../db.ts';
 import { guestVisible, maskGuest, nameFor } from '../../lib/guests.ts';
 import { getUser } from '../../actor.ts';
+import { appleChosen, appleConfig, missingAppleSettings, type AppleConfig } from './apple/config.ts';
 import type { OAuthClient } from './google.ts';
 import { FEED_IDS, type CalendarFeed, type CalendarFeedId, type CalendarFeedState } from './types.ts';
 
@@ -28,6 +29,8 @@ export { FEED_IDS };
 
 export type FeedConfig = {
   id: CalendarFeedId;
+  /** Family only: set when the family calendar is Apple's, and then nothing Google below is read for it. */
+  apple: AppleConfig | null;
   refreshToken: string | null;
   calendarId: string | null;
   /**
@@ -105,11 +108,19 @@ export function pollMs(): number {
 }
 
 export function feedConfig(id: CalendarFeedId): FeedConfig {
+  if (id === 'family' && appleChosen()) {
+    const apple = appleConfig();
+    return {
+      id, apple, configured: apple !== null,
+      refreshToken: null, calendarId: null, client: null, username: null, labelOverride: null,
+    };
+  }
   if (id === 'family') {
     const refreshToken = envValue('BURROW_CAL_FAMILY_REFRESH_TOKEN');
     const calendarId = envValue('BURROW_CAL_FAMILY_CALENDAR_ID');
     return {
       id,
+      apple: null,
       refreshToken,
       calendarId,
       configured: !!refreshToken && !!calendarId,
@@ -125,6 +136,7 @@ export function feedConfig(id: CalendarFeedId): FeedConfig {
   const calendarId = envValue('BURROW_CAL_WORK_CALENDAR_ID') ?? 'primary';
   return {
     id,
+    apple: null,
     refreshToken,
     calendarId,
     configured: !!refreshToken && !!calendarId,
@@ -203,12 +215,12 @@ export function anyConfigured(): boolean {
 }
 
 /**
- * The feeds that can actually sync — their own credentials AND a client to
- * exchange them with. `configured` alone is not enough: a feed can hold a
+ * The feeds that can actually sync — their own credentials AND, for Google, a
+ * client to exchange them with. `configured` alone is not enough: a feed can hold a
  * perfectly good refresh token and have nowhere to take it.
  */
 export function liveFeeds(): FeedConfig[] {
-  return feedConfigs().filter(({ configured, client }) => configured && !!client);
+  return feedConfigs().filter(({ configured, client, apple }) => configured && (!!client || !!apple));
 }
 
 type FeedRow = {
@@ -423,7 +435,8 @@ export function seedFeeds(db: DB, at: number): void {
       // work feed bound to nobody keeps reporting that first — the binding is
       // the more specific error, and a client that is merely absent is named by
       // its own settings anyway.
-      const missingClient = config.configured && !config.client;
+      const missingClient = config.configured && !config.client && !config.apple;
+      const halfApple = config.id === 'family' && !config.configured && appleChosen();
       // Seeding runs at process start, which is the human act of restarting the
       // service — so it is also the moment a `disconnected` feed gets one more
       // chance. A pause is a deliberate choice and survives; a connection and
@@ -444,7 +457,9 @@ export function seedFeeds(db: DB, at: number): void {
         ? 'BURROW_CAL_WORK_PERSON names a person who is not in the house'
         : missingClient
           ? missingClientMessage(config.id)
-          : null;
+          : halfApple
+            ? `Apple Calendar still needs ${missingAppleSettings().join(' and ')}`
+            : null;
 
       // INSERT OR IGNORE, and then the UPDATE unconditionally.
       //

@@ -16,6 +16,7 @@
 
 import type { Actor } from '../../../auth.ts';
 import { audit } from '../../../audit.ts';
+import { familyService } from '../apple/config.ts';
 import type { DB } from '../../../db.ts';
 import { forbidden } from '../../../lib/http.ts';
 import type { EventRow } from '../sync.ts';
@@ -112,7 +113,7 @@ export async function openEdit(db: DB, payloadId: string, editor: Editor, op: 'c
     reply = await getWallEvent(db, token, id);
   } catch (error) {
     if (!(error instanceof WallRefusal || error instanceof LostAnswer)) throw error;
-    return answerEdit(200, op === 'change' ? 'not_changed' : 'not_removed', id, 'Google did not answer, so nothing changed. Try again in a minute.');
+    return answerEdit(200, op === 'change' ? 'not_changed' : 'not_removed', id, `${familyService()} did not answer, so nothing changed. Try again in a minute.`);
   }
   const body = reply.body;
   if (reply.status === 404 || reply.status === 410 || (reply.status === 200 && body.status === 'cancelled')) {
@@ -122,7 +123,7 @@ export async function openEdit(db: DB, payloadId: string, editor: Editor, op: 'c
       : answerEdit(200, 'gone', id, 'It is already gone from the calendar.');
   }
   if (reply.status !== 200) {
-    return answerEdit(200, op === 'change' ? 'not_changed' : 'not_removed', id, 'Google did not answer, so nothing changed. Try again in a minute.');
+    return answerEdit(200, op === 'change' ? 'not_changed' : 'not_removed', id, `${familyService()} did not answer, so nothing changed. Try again in a minute.`);
   }
   if (!ownedByWall(body, id)) {
     db.transaction(() => refusedAudit(db, editor, action, id, 'not_ours')).immediate();
@@ -134,7 +135,7 @@ export async function openEdit(db: DB, payloadId: string, editor: Editor, op: 'c
     return answerEdit(409, op === 'change' ? 'not_changed' : 'not_removed', id, 'It became a repeating event or has guests. Change it on a phone.');
   }
   if (typeof body.etag !== 'string' || body.etag === '') {
-    return answerEdit(200, op === 'change' ? 'not_changed' : 'not_removed', id, 'Google did not say which version this is, so nothing changed.');
+    return answerEdit(200, op === 'change' ? 'not_changed' : 'not_removed', id, `${familyService()} did not say which version this is, so nothing changed.`);
   }
   return { id, token, etag: body.etag };
 }
@@ -223,7 +224,7 @@ export async function changeEvent(db: DB, payloadId: string, fields: EventFields
       if (reply.status >= 400 && reply.status < 500) {
         if (reply.status === 401) dropToken();
         finish('refused', 'not_changed');
-        return answerEdit(200, 'not_changed', id, 'Not changed. Google said no.');
+        return answerEdit(200, 'not_changed', id, `Not changed. ${familyService()} said no.`);
       }
     }
     // No answer, or one that proves nothing: one get, compared with what was asked (askedRow, add.ts).

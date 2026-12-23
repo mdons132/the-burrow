@@ -21,6 +21,7 @@ import { clockLabel, dayOf, instantOf, shiftDay, tz } from '../time.ts';
 import type { WallMonthEvent } from '../types.ts';
 import { toEvent, validDay } from '../view.ts';
 import * as wallEvents from '../wall-events.ts';
+import { APPLE_ENV, familyService } from '../apple/config.ts';
 import { WALL_KEY, WALL_SOURCE_TITLE, wallIdFor, wallSourceUrl } from './ids.ts';
 import { ownedRow, scheduleSettle, settleOne } from './settle.ts';
 import {
@@ -31,7 +32,8 @@ import {
   LostAnswer, WallRefusal, dropToken, getWallEvent, insertWallEvent, markRefused, wallToken, writerStatus, type Reply,
 } from './writer.ts';
 
-const GOOGLE_CAL_ENV = [
+const CALENDAR_ENV = [
+  ...APPLE_ENV,
   'BURROW_CAL_CLIENT_ID',
   'BURROW_CAL_CLIENT_SECRET',
   'BURROW_CAL_FAMILY_REFRESH_TOKEN',
@@ -40,8 +42,8 @@ const GOOGLE_CAL_ENV = [
   'BURROW_CAL_WALL_REFRESH_TOKEN',
 ] as const;
 
-export function hasGoogleCalendarCredentials(db?: DB): boolean {
-  if (GOOGLE_CAL_ENV.some((name) => Boolean(process.env[name]?.trim()))) return true;
+export function hasCalendarCredentials(db?: DB): boolean {
+  if (CALENDAR_ENV.some((name) => Boolean(process.env[name]?.trim()))) return true;
   if (db) {
     try {
       const connected = db
@@ -55,9 +57,9 @@ export function hasGoogleCalendarCredentials(db?: DB): boolean {
   return false;
 }
 
-/** True when no Google Calendar credentials or connected feeds exist (works in both demo-on and demo-off standalone mode). */
+/** True when no calendar credentials or connected feeds exist (works in both demo-on and demo-off standalone mode). */
 export function isStandaloneCalendar(db?: DB): boolean {
-  if (hasGoogleCalendarCredentials(db)) return false;
+  if (hasCalendarCredentials(db)) return false;
   if (process.env.NODE_ENV === 'test' && process.env.BURROW_DEMO_MODE === undefined) return false;
   return true;
 }
@@ -144,8 +146,8 @@ export function whyNot(db: DB, at: number): { status: 409 | 429; outcome: string
     if (!addsAllowed(db)) return { status: 409, outcome: 'switched_off', words: 'A parent has not turned on adding events at the wall.', reopensAt: null };
     if (familyState(db) !== 'connected') return { status: 409, outcome: 'feed_down', words: 'The family calendar is not connected right now.', reopensAt: null };
     const writer = writerStatus(db);
-    if (writer.state === 'not_set_up') return { status: 409, outcome: 'not_set_up', words: "The wall's Google account is not set up.", reopensAt: null };
-    if (writer.state === 'refused') return { status: 409, outcome: 'refused', words: "Google will not let the wall's account add events. A parent can check it.", reopensAt: null };
+    if (writer.state === 'not_set_up') return { status: 409, outcome: 'not_set_up', words: `The wall's ${familyService()} account is not set up.`, reopensAt: null };
+    if (writer.state === 'refused') return { status: 409, outcome: 'refused', words: `${familyService()} will not let the wall's account add events. A parent can check it.`, reopensAt: null };
   }
   const cap = capUse(db, at);
   if (cap.used >= ADDS_PER_HOUR) {
@@ -155,7 +157,7 @@ export function whyNot(db: DB, at: number): { status: 409 | 429; outcome: string
     const words = cap.unsure === 0
       ? `The wall has added ${ADDS_PER_HOUR} events this hour. It can add more ${when}.`
       : added === 0
-        ? `${cap.unsure} adds are still being checked with Google. The wall can add more ${when}.`
+        ? `${cap.unsure} adds are still being checked with ${familyService()}. The wall can add more ${when}.`
         : `The wall has added ${added} events this hour and ${cap.unsure} adds are still being checked. It can add more ${when}.`;
     return { status: 429, outcome: 'cap', words, reopensAt: cap.reopensAt };
   }
@@ -210,7 +212,7 @@ const answer = (status: number, state: AddState, id: string, words: string, extr
 const logOutcome = (outcome: 'saved' | 'not_saved' | 'not_sure') => console.log(`The Calendar · wall add: ${outcome}`);
 
 const SAVED_WORDS = 'Saved on the family calendar.';
-const NOT_SURE_WORDS = 'Not sure yet. The wall is checking with Google.';
+const notSureWords = () => `Not sure yet. The wall is checking with ${familyService()}.`;
 
 function saved(db: DB, id: string, row: EventRow, input: AddInput): AddAnswer {
   db.transaction(() => {
@@ -241,7 +243,7 @@ function notSure(db: DB, id: string, input: AddInput): AddAnswer {
   }).immediate();
   logOutcome('not_sure');
   scheduleSettle(db, id);
-  return answer(202, 'not_sure', id, NOT_SURE_WORDS);
+  return answer(202, 'not_sure', id, notSureWords());
 }
 
 /** One get with the wall's key after an answer that proves nothing. */
@@ -265,7 +267,7 @@ async function replay(db: DB, id: string): Promise<AddAnswer> {
   }
   if (state === 'removed') return answer(200, 'removed', id, 'This event was removed.');
   if (state === 'abandoned') return answer(200, 'not_saved', id, 'This did not save.');
-  return answer(202, 'not_sure', id, NOT_SURE_WORDS);
+  return answer(202, 'not_sure', id, notSureWords());
 }
 
 /**
@@ -350,7 +352,7 @@ async function runAdd(db: DB, id: string, fp: string, input: AddInput): Promise<
   try {
     token = await wallToken(db);
   } catch (error) {
-    if (error instanceof WallRefusal) return notSaved(db, id, input, error.state === 'busy' ? 'Google is busy; try again in a minute.' : "Google will not let the wall's account add events.");
+    if (error instanceof WallRefusal) return notSaved(db, id, input, error.state === 'busy' ? `${familyService()} is busy; try again in a minute.` : `${familyService()} will not let the wall's account add events.`);
     throw error;
   }
   // Checked again with no await before the fetch: the switch, the feed, the writer.
@@ -380,12 +382,12 @@ async function runAdd(db: DB, id: string, fp: string, input: AddInput): Promise<
     return notSaved(db, id, input, 'Another event already has this id; try again.');
   }
   // A 429 or a rate-limit 403 from the insert itself is a definite no too (the lead's call on review finding 3).
-  if (reply.status === 429) return notSaved(db, id, input, 'Google is busy; try again in a minute.');
+  if (reply.status === 429) return notSaved(db, id, input, `${familyService()} is busy; try again in a minute.`);
   if ([400, 401, 403, 404].includes(reply.status)) {
-    if (reply.status === 404) markRefused('Google could not find the family calendar for the wall account');
+    if (reply.status === 404) markRefused(`${familyService()} could not find the family calendar for the wall account`);
     // The grant may be gone at Google: the next add runs the grant check again (review finding 6).
     if (reply.status === 401) dropToken();
-    return notSaved(db, id, input, 'Google said no.');
+    return notSaved(db, id, input, `${familyService()} said no.`);
   }
   return check(db, id, token, input);
 }

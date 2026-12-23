@@ -27,6 +27,7 @@
  */
 
 import type { Actor } from '../../../auth.ts';
+import { familyService } from '../apple/config.ts';
 import type { DB } from '../../../db.ts';
 import { HttpError, badRequest, forbidden } from '../../../lib/http.ts';
 import type { EventRow } from '../sync.ts';
@@ -107,7 +108,7 @@ function spokenDay(day: string, today: string): string {
 export function voiceSay(state: AddAnswer['body']['state'], fields: AddFields, words: string, at: number, undo: boolean): string {
   const when = `${spokenDay(fields.day, dayOf(at, tz()))}${fields.allDay ? '' : ` at ${spokenClock(fields.start!)}`}`;
   if (state === 'saved') return undo ? `Added ${fields.title} ${when}. It's on the wall, and you can tap Undo there.` : `Added ${fields.title} ${when}. It's on the wall.`;
-  if (state === 'not_sure') return "I'm not sure that saved yet. The wall is checking with Google.";
+  if (state === 'not_sure') return `I'm not sure that saved yet. The wall is checking with ${familyService()}.`;
   if (state === 'removed') return 'That one was added and then removed.';
   return `I couldn't add that. ${words.replace(/^Not saved\.\s*/, '')}`.trim();
 }

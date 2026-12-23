@@ -52,8 +52,13 @@ function stripComments(body: string): string {
     .join('\n');
 }
 
+/** Apple's one talker (`apple/caldav.ts`) is no road to Google; `calendar-apple.test.ts` sweeps it on its own rules. */
+const APPLE_TALKER = 'apple/caldav.ts';
+
 function code(): Source[] {
-  return sources().map(({ path, body }) => ({ path, body: stripComments(body) }));
+  return sources()
+    .filter(({ path }) => path !== APPLE_TALKER)
+    .map(({ path, body }) => ({ path, body: stripComments(body) }));
 }
 
 afterEach(() => {

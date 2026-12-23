@@ -11,6 +11,7 @@ import {
   type HomeAssistantClient,
 } from '../ha.ts';
 import { dayOf, shiftDay, startOfDay, tz } from '../modules/calendar/time.ts';
+import { APPLE_ENV } from '../modules/calendar/apple/config.ts';
 import type { CalendarFeed } from '../modules/calendar/types.ts';
 import { WALL_EXPANSION_PLACEMENTS } from '../modules/map/placement-migration.ts';
 import { ROOM_BY_ID } from '../modules/map/rooms.ts';
@@ -48,6 +49,7 @@ export function isCalendarDemo(db?: DB): boolean {
   if (!isDemoMode()) return false;
   if (
     hasEnv(
+      ...APPLE_ENV,
       'BURROW_CAL_CLIENT_ID',
       'BURROW_CAL_CLIENT_SECRET',
       'BURROW_CAL_FAMILY_REFRESH_TOKEN',

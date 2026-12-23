@@ -11,6 +11,7 @@
  */
 
 import { audit } from '../../../audit.ts';
+import { familyService } from '../apple/config.ts';
 import type { DB } from '../../../db.ts';
 import { isStandaloneCalendar } from './add.ts';
 import { answerEdit, editAction, editGate, finishEdit, openEdit, startEdit, type EditAnswer, type Editor } from './change.ts';
@@ -68,7 +69,7 @@ export async function removeEvent(db: DB, payloadId: string, editor: Editor): Pr
       if (reply.status === 412) return notRemoved('refused', 'changed_on_phone', 200, 'It changed on a phone. Look again.');
       if (reply.status >= 400 && reply.status < 500) {
         if (reply.status === 401) dropToken();
-        return notRemoved('refused', 'not_removed', 200, 'Not removed. Google said no.');
+        return notRemoved('refused', 'not_removed', 200, `Not removed. ${familyService()} said no.`);
       }
     }
     // No answer, or a busy one: ask whether it is still there.

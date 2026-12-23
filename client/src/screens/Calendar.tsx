@@ -500,8 +500,8 @@ export function CalendarView({
 
         {sync.kind === 'none' ? (
           <p className="cal-quiet" role="status" data-cal-state="not-connected">
-            The Calendar isn&apos;t connected yet. Once the Keeper drops the Google
-            credentials in, the family and work months appear here on their own.
+            The Calendar isn&apos;t connected yet. Once the Keeper adds the
+            calendar sign-in, the family and work months appear here on their own.
           </p>
         ) : null}
 
